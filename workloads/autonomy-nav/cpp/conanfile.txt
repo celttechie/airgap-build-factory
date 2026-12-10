@@ -1,0 +1,10 @@
+[requires]
+# Pinned C++ dependency manifest for offline Conan cache mirroring in air-gapped builds.
+# Add third-party packages here (e.g. fmt/10.2.1, nlohmann_json/3.11.3) to mirror via `conan cache save`.
+
+[generators]
+CMakeDeps
+CMakeToolchain
+
+[layout]
+cmake_layout

@@ -1,0 +1,30 @@
+name: Low-Side Supply-Chain Bundle Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-and-sign-cds-bundle:
+    runs-on: low-side-builder
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build & test polyglot workload and emit signed CDS bundle
+        run: |
+          ./scripts/build-cds-bundle.sh \
+            --output-dir /cache/cds-staging/latest \
+            --key-dir /cache/cosign-keys
+
+      - name: Validate staged bundle via cds-guard
+        run: |
+          python3 -m cds_guard verify \
+            --bundle-dir /cache/cds-staging/latest \
+            --public-key /cache/cosign-keys/cosign.pub \
+            --audit-log /cache/cds-audit.jsonl \
+            --promote-dir /cache/high-side-ingest/latest

@@ -1,0 +1,2 @@
+# Pinned Python dependencies for offline wheelhouse mirroring (pip download -r requirements.txt)
+pytest==8.3.4
