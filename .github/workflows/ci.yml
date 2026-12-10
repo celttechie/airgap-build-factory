@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shell-lint:
+    name: Shell Syntax & ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Bash syntax check
+        run: |
+          shopt -s nullglob
+          for f in scripts/*.sh; do
+            echo "Checking syntax: $f"
+            bash -n "$f"
+          done
+
+      - name: ShellCheck
+        run: |
+          shopt -s nullglob
+          files=(scripts/*.sh)
+          if [ ${#files[@]} -gt 0 ]; then
+            shellcheck -S warning "${files[@]}"
+          fi
+
+  k8s-validate:
+    name: YAML Lint & Kubeconform
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install yamllint
+        run: pip install --quiet yamllint
+
+      - name: Lint YAML manifests
+        run: |
+          yamllint -d "{extends: relaxed, rules: {line-length: {max: 140}}}" infrastructure/ .github/workflows/
+
+      - name: Install kubeconform
+        run: |
+          KUBECONFORM_VERSION="v0.6.7"
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin kubeconform
+          kubeconform -v
+
+      - name: Validate Kubernetes manifests
+        run: |
+          kubeconform -strict -ignore-missing-schemas -summary -output pretty infrastructure/
+
+  iac-security-scan:
+    name: Trivy IaC Misconfiguration Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Trivy config scan
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          scan-type: config
+          scan-ref: infrastructure/
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+  python-checks:
+    name: Python Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run ruff & pytest if Python code exists
+        run: |
+          if [ -z "$(find . -maxdepth 4 -name '*.py' -not -path './.git/*')" ]; then
+            echo "No Python source files yet — skipping ruff and pytest."
+            exit 0
+          fi
+          pip install --quiet ruff pytest
+          ruff check .
+          if [ -n "$(find . -maxdepth 4 -name 'test_*.py' -not -path './.git/*')" ]; then
+            pytest -q
+          fi
