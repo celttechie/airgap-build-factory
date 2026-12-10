@@ -1,0 +1,38 @@
+name: High-Side 100% Offline Rebuild & HIL Validation
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  PIP_NO_INDEX: "1"
+  PIP_FIND_LINKS: "http://package-mirror.high-side.svc.cluster.local:8080/simple/"
+  OCI_REGISTRY: "zot-registry.high-side.svc.cluster.local:5000"
+
+jobs:
+  offline-rebuild-and-hil:
+    runs-on: high-side-offline-builder
+    steps:
+      - name: Checkout from High-Side Gitea
+        uses: actions/checkout@v4
+
+      - name: Verify zero external egress from runner pod
+        run: |
+          if wget -T 2 -qO- https://pypi.org >/dev/null 2>&1; then
+            echo "AIR-GAP VIOLATION: external egress succeeded!"
+            exit 1
+          fi
+          echo "OK: Runner pod has zero external egress."
+
+      - name: Run offline Python unit + HIL/SITL DIL simulation suite
+        run: |
+          PYTHONPATH=workloads/autonomy-nav/python \
+            pytest -v --junitxml=hil-junit.xml workloads/autonomy-nav/python/tests
+
+      - name: Compile and run offline C++17 waypoint filter unit tests
+        run: |
+          cmake -S workloads/autonomy-nav/cpp -B build-cpp -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-cpp
+          ctest --test-dir build-cpp --output-on-failure

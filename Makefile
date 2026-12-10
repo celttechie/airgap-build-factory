@@ -1,7 +1,7 @@
 SHELL := /usr/bin/env bash
 PYTEST ?= pytest
 
-.PHONY: apply-m1 verify-airgap teardown-m1 apply-m2 test-m2 verify-m2 verify-all help
+.PHONY: apply-m1 verify-airgap teardown-m1 apply-m2 test-cpp test-m2 verify-m2 apply-m3 verify-m3 benchmark-m3 verify-all help
 
 help:
 	@echo "Air-Gapped Build Factory — Targets"
@@ -11,6 +11,9 @@ help:
 	@echo "  make apply-m2       Deploy Milestone 2 low-side Gitea and Actions runner"
 	@echo "  make test-m2        Run Python + C++ unit tests for cds-guard and autonomy-nav"
 	@echo "  make verify-m2      Build a signed CDS bundle and verify PASS + tamper REJECT via cds-guard"
+	@echo "  make apply-m3       Deploy Milestone 3 high-side offline Gitea, Zot OCI registry, and package mirror"
+	@echo "  make verify-m3      Run 100% offline ephemeral CI + HIL/SITL validation inside high-side"
+	@echo "  make benchmark-m3   Run cold vs. warm offline build latency benchmark"
 	@echo "  make verify-all     Run full end-to-end verification suite"
 
 apply-m1:
@@ -30,30 +33,30 @@ apply-m2:
 	kubectl apply -f infrastructure/low-side/gitea.yaml
 	kubectl apply -f infrastructure/low-side/act-runner.yaml
 
-test-m2:
+test-cpp:
+	@TMP_CPP=$$(mktemp -d); \
+	trap 'rm -rf "$$TMP_CPP"' EXIT; \
+	g++ -std=c++17 -Wall -Wextra -Iworkloads/autonomy-nav/cpp/src \
+	  workloads/autonomy-nav/cpp/src/waypoint_filter.cpp \
+	  workloads/autonomy-nav/cpp/tests/test_waypoint_filter.cpp \
+	  -o "$$TMP_CPP/test_waypoint_filter" && "$$TMP_CPP/test_waypoint_filter"
+
+test-m2: test-cpp
 	PYTHONPATH=cds-guard:workloads/autonomy-nav/python $(PYTEST) -q cds-guard/tests workloads/autonomy-nav/python/tests
 
 verify-m2: test-m2
-	@set -euo pipefail; \
-	TMP_DIR=$$(mktemp -d); \
-	trap 'rm -rf "$$TMP_DIR"' EXIT; \
-	./scripts/build-cds-bundle.sh --output-dir "$$TMP_DIR/bundle" --key-dir "$$TMP_DIR/keys" --sig-backend openssl; \
-	PYTHONPATH=cds-guard python3 -m cds_guard verify \
-	  --bundle-dir "$$TMP_DIR/bundle" \
-	  --public-key "$$TMP_DIR/keys/cds.pub" \
-	  --audit-log "$$TMP_DIR/audit.jsonl" \
-	  --promote-dir "$$TMP_DIR/high-side-ingest" \
-	  --sig-backend openssl; \
-	echo "tampered" >> "$$TMP_DIR/bundle/repo.bundle"; \
-	if PYTHONPATH=cds-guard python3 -m cds_guard verify \
-	  --bundle-dir "$$TMP_DIR/bundle" \
-	  --public-key "$$TMP_DIR/keys/cds.pub" \
-	  --audit-log "$$TMP_DIR/audit.jsonl" \
-	  --sig-backend openssl; then \
-	  echo "FAIL: tampered bundle should have been rejected!"; exit 1; \
-	else \
-	  echo "✅ Tampered bundle rejected as expected (audit log entries: $$(wc -l < "$$TMP_DIR/audit.jsonl"))"; \
-	fi
+	./scripts/verify-cds-gate.sh
 
-verify-all: verify-airgap verify-m2
-	@echo "✅ Milestones 1-2 verification complete."
+apply-m3:
+	kubectl apply -f infrastructure/high-side/gitea.yaml
+	kubectl apply -f infrastructure/high-side/zot-registry.yaml
+	kubectl apply -f infrastructure/high-side/package-mirror.yaml
+
+verify-m3:
+	./scripts/run-high-side-rebuild.sh
+
+benchmark-m3:
+	./scripts/benchmark-high-side-build.sh
+
+verify-all: verify-airgap verify-m2 verify-m3
+	@echo "✅ Milestones 1-3 verification complete."
