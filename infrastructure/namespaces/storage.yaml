@@ -1,0 +1,32 @@
+# Storage allocation manifests separating OS root from dedicated NVMe/SSD build data.
+# Set STORAGE_CLASS via envsubst or kustomize overlay (defaults to `local-path` for k3s).
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cds-transfer-staging
+  namespace: cds-gate
+  labels:
+    app.kubernetes.io/part-of: airgap-build-factory
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: high-side-artifact-cache
+  namespace: high-side
+  labels:
+    app.kubernetes.io/part-of: airgap-build-factory
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 50Gi
