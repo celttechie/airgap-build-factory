@@ -1,0 +1,83 @@
+# Strict zero-egress boundary enforcement for the high-side air-gapped enclave.
+# Implements NIST SP 800-53 SC-7 (Boundary Protection) at the Kubernetes CNI layer.
+#
+# Policy model:
+#   1. Default-deny ALL ingress and ALL egress in `high-side`.
+#   2. Allow intra-namespace pod-to-pod communication inside `high-side`
+#      (Gitea, Zot OCI registry, offline pip/Conan mirrors, ephemeral runners, triage-agent).
+#   3. Allow UDP/TCP 53 ONLY to cluster CoreDNS (kube-system) so internal
+#      `*.high-side.svc.cluster.local` resolution works; external DNS queries
+#      cannot reach any external IP because all non-cluster egress is dropped.
+#   4. Allow ingress from `cds-gate` ONLY to explicitly labeled ingest endpoints
+#      (`airgap-build-factory.io/cds-ingest: "true"`).
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: high-side
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-intra-high-side
+  namespace: high-side
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    - to:
+        - podSelector: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-cluster-dns-only
+  namespace: high-side
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-cds-gate-ingest
+  namespace: high-side
+spec:
+  podSelector:
+    matchLabels:
+      airgap-build-factory.io/cds-ingest: "true"
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              enclave: cds-gate
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cds-guard
