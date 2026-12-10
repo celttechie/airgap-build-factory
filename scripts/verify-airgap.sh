@@ -22,14 +22,66 @@ kubectl get networkpolicy -n "$NAMESPACE" default-deny-all allow-intra-high-side
 echo "OK: Namespace and NetworkPolicies present."
 
 echo "=== [2/4] Starting internal high-side echo service and probe pod ==="
-kubectl run "$TARGET_POD" -n "$NAMESPACE" --image="$IMAGE" --restart=Never \
-  --labels="app=airgap-internal-echo" \
-  --command -- sh -c "while true; do printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK' | nc -l -p 8080; done" >/dev/null
+kubectl delete pod -n "$NAMESPACE" "$PROBE_POD" "$TARGET_POD" --ignore-not-found --grace-period=0 --force >/dev/null 2>&1 || true
+kubectl delete svc -n "$NAMESPACE" "$TARGET_SVC" --ignore-not-found >/dev/null 2>&1 || true
 
-kubectl expose pod "$TARGET_POD" -n "$NAMESPACE" --name="$TARGET_SVC" --port=8080 --target-port=8080 >/dev/null
-
-kubectl run "$PROBE_POD" -n "$NAMESPACE" --image="$IMAGE" --restart=Never \
-  --command -- sleep 300 >/dev/null
+kubectl apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${TARGET_POD}
+  namespace: ${NAMESPACE}
+  labels:
+    app: ${TARGET_POD}
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: ${TARGET_POD}
+      image: ${IMAGE}
+      command: ["sh", "-c", 'while true; do printf "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK" | nc -l -p 8080; done']
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${TARGET_SVC}
+  namespace: ${NAMESPACE}
+spec:
+  selector:
+    app: ${TARGET_POD}
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${PROBE_POD}
+  namespace: ${NAMESPACE}
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: ${PROBE_POD}
+      image: ${IMAGE}
+      command: ["sleep", "300"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+EOF
 
 kubectl wait --for=condition=Ready pod/"$TARGET_POD" -n "$NAMESPACE" --timeout=60s >/dev/null
 kubectl wait --for=condition=Ready pod/"$PROBE_POD" -n "$NAMESPACE" --timeout=60s >/dev/null
