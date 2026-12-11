@@ -1,7 +1,7 @@
 SHELL := /usr/bin/env bash
 PYTEST ?= pytest
 
-.PHONY: apply-m1 verify-airgap teardown-m1 apply-m2 test-cpp test-m2 verify-m2 apply-m3 verify-m3 benchmark-m3 verify-all help
+.PHONY: apply-m1 verify-airgap teardown-m1 apply-m2 test-cpp test-m2 verify-m2 apply-m3 verify-m3 benchmark-m3 apply-m4 verify-m4 evidence-m4 verify-all help
 
 help:
 	@echo "Air-Gapped Build Factory — Targets"
@@ -14,6 +14,8 @@ help:
 	@echo "  make apply-m3       Deploy Milestone 3 high-side offline Gitea, Zot OCI registry, and package mirror"
 	@echo "  make verify-m3      Run 100% offline ephemeral CI + HIL/SITL validation inside high-side"
 	@echo "  make benchmark-m3   Run cold vs. warm offline build latency benchmark"
+	@echo "  make apply-m4       Apply Milestone 4 Grafana dashboard & Kyverno STIG/Cosign ClusterPolicies"
+	@echo "  make verify-m4      Run Kyverno admission proof (3 rejections + 1 pass) and generate HDF/CKL evidence"
 	@echo "  make verify-all     Run full end-to-end verification suite"
 
 apply-m1:
@@ -58,5 +60,16 @@ verify-m3:
 benchmark-m3:
 	./scripts/benchmark-high-side-build.sh
 
-verify-all: verify-airgap verify-m2 verify-m3
-	@echo "✅ Milestones 1-3 verification complete."
+apply-m4:
+	kubectl apply -f infrastructure/observability/grafana-dashboard-cm.yaml
+	kubectl apply -f infrastructure/compliance/kyverno-policies/
+
+evidence-m4:
+	./scripts/generate-compliance-evidence.sh /tmp/compliance-evidence
+
+verify-m4:
+	./scripts/verify-kyverno.sh
+	./scripts/generate-compliance-evidence.sh /tmp/compliance-evidence
+
+verify-all: verify-airgap verify-m2 verify-m3 verify-m4
+	@echo "✅ Milestones 1-4 verification complete."

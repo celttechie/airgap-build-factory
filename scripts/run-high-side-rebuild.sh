@@ -99,6 +99,13 @@ spec:
 
           elapsed_ms = int((time.monotonic() - t0) * 1000)
           print(f"PASS [hil-sim]: {delivered}-tick MAVLink->CoT DIL outage/recovery suite passed offline in {elapsed_ms}ms.")
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true

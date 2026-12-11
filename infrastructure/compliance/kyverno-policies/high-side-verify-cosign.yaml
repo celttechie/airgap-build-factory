@@ -1,0 +1,41 @@
+---
+apiVersion: policies.kyverno.io/v1
+kind: NamespacedImageValidatingPolicy
+metadata:
+  name: high-side-verify-cosign-images
+  namespace: high-side
+  annotations:
+    policies.kyverno.io/title: High-Side Offline Cosign Signature Verification
+    policies.kyverno.io/category: Supply Chain / NIST SP 800-53 (SI-7, SA-12)
+    policies.kyverno.io/severity: critical
+    policies.kyverno.io/description: >-
+      CEL-based Kyverno v1.20+ ImageValidatingPolicy requiring all images served from
+      the internal high-side Zot OCI registry to carry a valid offline Cosign signature
+      verified against the trusted CDS public key (zero external internet calls).
+spec:
+  validationActions:
+    - Deny
+  webhookConfiguration:
+    timeoutSeconds: 15
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchImageReferences:
+    - glob: "zot-registry.high-side.svc.cluster.local:5000/*"
+  attestors:
+    - name: cdsCosignKey
+      cosign:
+        key:
+          data: |-
+            -----BEGIN PUBLIC KEY-----
+            MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5C+G8bjrzN8OTS4uEg4UILfpuWCw
+            jLiAV9y6WFIZcCRkh07U8q+u++SbbajiUgO1QM6VSD/Kq7dJRffN0jcU7Q==
+            -----END PUBLIC KEY-----
+  validations:
+    - expression: >-
+        images.containers.map(image, verifyImageSignatures(image, [attestors.cdsCosignKey])).all(e, e > 0)
+      message: >-
+        Supply-chain violation: high-side Zot registry images must carry a valid offline Cosign signature.
