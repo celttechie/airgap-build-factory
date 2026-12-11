@@ -93,5 +93,5 @@ jobs:
           pip install --quiet ruff pytest
           ruff check .
           if [ -n "$(find . -maxdepth 4 -name 'test_*.py' -not -path './.git/*')" ]; then
-            PYTHONPATH=cds-guard:workloads/autonomy-nav/python pytest -q
+            PYTHONPATH=cds-guard:workloads/autonomy-nav/python:triage-agent pytest -q
           fi
