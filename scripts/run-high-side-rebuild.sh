@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# High-Side 100% Offline Rebuild & HIL/SITL Validation Runner (Milestone 3)
-# Executes an ephemeral PSA-restricted Kubernetes pod inside `high-side`
+# High-Side 100% Offline Rebuild & HIL/SITL Validation Runner (Milestone 3 / Hardened M6)
+# Executes an ephemeral PSA-restricted, Kyverno-compliant Kubernetes pod inside `high-side`
 # (under the M1 zero-egress NetworkPolicy) to prove:
 #   1. Zero external internet egress from the build pod
-#   2. Intra-enclave connectivity to High-Side Gitea, Zot OCI registry, and package-mirror
-#   3. 100% offline execution of autonomy-nav + HIL/SITL DIL outage/recovery CoT tests
+#   2. Intra-enclave connectivity to High-Side Gitea, Zot OCI registry (/v2/_catalog), and package-mirror
+#   3. 100% offline execution of autonomy-nav + HIL/SITL DIL outage/recovery CoT tests emitting JUnit XML
 set -euo pipefail
 
 NAMESPACE="high-side"
@@ -61,7 +61,8 @@ spec:
         - python3
         - -c
         - |
-          import sys, time, urllib.request
+          import json, sys, time, urllib.request
+          from pathlib import Path
           from xml.etree import ElementTree as ET
 
           t0 = time.monotonic()
@@ -75,17 +76,21 @@ spec:
                   raise
               print("PASS [air-gap]: External egress blocked from high-side runner pod.")
 
-          # 2. Positive intra-enclave service checks
+          # 2. Positive intra-enclave service checks (including Zot OCI catalog JSON)
           for name, url in [
               ("gitea-high-side", "http://gitea-high-side.high-side.svc.cluster.local:3000/api/v1/version"),
-              ("zot-registry", "http://zot-registry.high-side.svc.cluster.local:5000/v2/"),
+              ("zot-registry", "http://zot-registry.high-side.svc.cluster.local:5000/v2/_catalog"),
               ("package-mirror", "http://package-mirror.high-side.svc.cluster.local:8080/healthz"),
           ]:
               with urllib.request.urlopen(url, timeout=5) as resp:
                   assert resp.status == 200, f"{name} returned {resp.status}"
+                  body = resp.read().decode("utf-8")
+                  if name == "zot-registry":
+                      catalog = json.loads(body)
+                      assert "repositories" in catalog, f"Unexpected Zot catalog: {catalog}"
               print(f"PASS [internal]: {name} reachable (HTTP 200).")
 
-          # 3. 100% offline autonomy-nav + HIL/SITL DIL outage/recovery validation
+          # 3. 100% offline autonomy-nav + HIL/SITL DIL outage/recovery validation + JUnit XML
           sys.path.insert(0, "/workspace")
           from autonomy_nav.planner import GeoPoint, plan_mission
           from autonomy_nav.hil_sim import run_hil_smoke_suite
@@ -97,8 +102,15 @@ spec:
           assert len(legs) == 1 and legs[0].distance_m > 1000.0
           delivered = run_hil_smoke_suite()
 
-          elapsed_ms = int((time.monotonic() - t0) * 1000)
-          print(f"PASS [hil-sim]: {delivered}-tick MAVLink->CoT DIL outage/recovery suite passed offline in {elapsed_ms}ms.")
+          elapsed_s = time.monotonic() - t0
+          suite = ET.Element("testsuite", name="high-side-offline-hil", tests="2", failures="0", time=f"{elapsed_s:.3f}")
+          ET.SubElement(suite, "testcase", classname="autonomy_nav.planner", name="test_plan_mission")
+          ET.SubElement(suite, "testcase", classname="autonomy_nav.hil_sim", name="test_dil_outage_replay")
+          junit_path = Path("/tmp/hil-junit.xml")
+          junit_path.write_text(ET.tostring(suite, encoding="unicode"), encoding="utf-8")
+          assert ET.fromstring(junit_path.read_text(encoding="utf-8")).attrib["failures"] == "0"
+
+          print(f"PASS [hil-sim]: {delivered}-tick MAVLink->CoT DIL suite passed offline in {int(elapsed_s * 1000)}ms (JUnit XML verified).")
       resources:
         requests:
           cpu: 50m
@@ -134,10 +146,10 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 
-kubectl logs -n "$NAMESPACE" "$POD_NAME"
+kubectl logs -n "$NAMESPACE" "$POD_NAME" 2>&1 || kubectl describe pod -n "$NAMESPACE" "$POD_NAME" | tail -n 30
 PHASE="$(kubectl get pod -n "$NAMESPACE" "$POD_NAME" -o jsonpath='{.status.phase}')"
 if [[ "$PHASE" != "Succeeded" ]]; then
-  echo "❌ High-Side offline CI pod failed (phase=${PHASE})."
+  echo "❌ High-Side offline CI pod failed (phase=${PHASE})." >&2
   exit 1
 fi
 

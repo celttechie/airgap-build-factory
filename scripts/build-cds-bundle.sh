@@ -67,8 +67,10 @@ fi
 echo "=== [5/6] Generating SHA-256 manifest ==="
 (
   cd "$OUTPUT_DIR"
-  find . -type f ! -name 'sha256sums.txt' ! -name 'sha256sums.txt.sig' \
-    | sed 's|^\./||' | sort | xargs sha256sum > sha256sums.txt
+  find . -type f ! -name 'sha256sums.txt' ! -name 'sha256sums.txt.sig' -print0 \
+    | LC_ALL=C sort -z \
+    | xargs -0 sha256sum \
+    | sed 's|  \./|  |' > sha256sums.txt
 )
 
 echo "=== [6/6] Signing SHA-256 manifest ==="
@@ -85,7 +87,7 @@ if [[ "$BACKEND" == "cosign" ]]; then
   if [[ ! -f "$KEY_DIR/cosign.key" || ! -f "$KEY_DIR/cosign.pub" ]]; then
     COSIGN_PASSWORD="" cosign generate-key-pair --output-key-prefix "$KEY_DIR/cosign" >/dev/null 2>&1
   fi
-  COSIGN_PASSWORD="" cosign sign-blob --yes --key "$KEY_DIR/cosign.key" \
+  COSIGN_PASSWORD="" cosign sign-blob --tlog-upload=false --yes --key "$KEY_DIR/cosign.key" \
     --output-signature "$OUTPUT_DIR/sha256sums.txt.sig" \
     "$OUTPUT_DIR/sha256sums.txt" >/dev/null 2>&1
   PUB_KEY="$KEY_DIR/cosign.pub"

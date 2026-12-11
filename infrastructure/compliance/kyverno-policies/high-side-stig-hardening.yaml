@@ -10,8 +10,10 @@ metadata:
     policies.kyverno.io/severity: high
     policies.kyverno.io/description: >-
       CEL-based Kyverno v1.20+ policy enforcing non-root execution, read-only root
-      filesystems, privilege escalation denial, dropped Linux capabilities, pinned
-      image tags, and explicit resource limits on all pods in high-side.
+      filesystems, privilege escalation & privileged-mode denial, dropped Linux
+      capabilities, host-namespace isolation, pinned image tags (including on
+      port-numbered registries), and explicit resource limits across containers,
+      initContainers, and ephemeralContainers in high-side.
 spec:
   validationActions:
     - Deny
@@ -21,15 +23,31 @@ spec:
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
         resources: ["pods"]
+  variables:
+    - name: allContainers
+      expression: >-
+        object.spec.containers +
+        (has(object.spec.initContainers) ? object.spec.initContainers : []) +
+        (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])
+    - name: workloadContainers
+      expression: >-
+        object.spec.containers +
+        (has(object.spec.initContainers) ? object.spec.initContainers : [])
   validations:
+    - expression: >-
+        (!has(object.spec.hostNetwork) || !object.spec.hostNetwork) &&
+        (!has(object.spec.hostPID) || !object.spec.hostPID) &&
+        (!has(object.spec.hostIPC) || !object.spec.hostIPC)
+      message: "DISA STIG violation: high-side pods must not share hostNetwork, hostPID, or hostIPC."
     - expression: >-
         has(object.spec.securityContext) &&
         has(object.spec.securityContext.runAsNonRoot) &&
         object.spec.securityContext.runAsNonRoot == true
       message: "DISA STIG violation: high-side pods must set spec.securityContext.runAsNonRoot=true."
     - expression: >-
-        object.spec.containers.all(c,
+        variables.allContainers.all(c,
           has(c.securityContext) &&
+          (!has(c.securityContext.privileged) || c.securityContext.privileged == false) &&
           has(c.securityContext.allowPrivilegeEscalation) &&
           c.securityContext.allowPrivilegeEscalation == false &&
           has(c.securityContext.readOnlyRootFilesystem) &&
@@ -39,19 +57,23 @@ spec:
           c.securityContext.capabilities.drop.exists(cap, cap == 'ALL')
         )
       message: >-
-        DISA STIG violation: high-side containers must set allowPrivilegeEscalation=false,
-        readOnlyRootFilesystem=true, and drop ALL capabilities.
+        DISA STIG violation: all high-side containers (including init/ephemeral) must set
+        privileged=false, allowPrivilegeEscalation=false, readOnlyRootFilesystem=true,
+        and drop ALL capabilities.
     - expression: >-
-        object.spec.containers.all(c,
+        variables.workloadContainers.all(c,
           has(c.resources) &&
           has(c.resources.limits) &&
           has(c.resources.limits.cpu) &&
           has(c.resources.limits.memory)
         )
-      message: "DISA STIG violation: high-side containers must declare explicit CPU and memory limits."
+      message: "DISA STIG violation: all high-side containers and initContainers must declare explicit CPU and memory limits."
     - expression: >-
-        object.spec.containers.all(c,
-          !c.image.endsWith(':latest') &&
-          (c.image.contains(':') || c.image.contains('@sha256:'))
+        variables.allContainers.all(c,
+          c.image.contains('@sha256:') ||
+          (
+            !c.image.endsWith(':latest') &&
+            c.image.split('/')[size(c.image.split('/')) - 1].contains(':')
+          )
         )
-      message: "Supply-chain violation: high-side images must use pinned tags or digests (no :latest)."
+      message: "Supply-chain violation: high-side images must use pinned tags or digests (no :latest or untagged port-registry refs)."
