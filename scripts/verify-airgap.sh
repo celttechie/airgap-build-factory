@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Automated Air-Gap Proof Test (Milestone 1)
-# Proves that pods inside `high-side` have ZERO external WAN egress while
-# maintaining intra-namespace service connectivity.
+# Automated Air-Gap Proof Test (Milestone 1 / Hardened M6)
+# Proves that pods inside `high-side` have:
+#   - ZERO external WAN egress
+#   - ZERO cross-enclave egress to `low-side`
+#   - ZERO unauthorized egress to `llm-inference` from non-`llm-client` pods
+#   - Working intra-namespace service DNS + HTTP connectivity
 set -euo pipefail
 
 NAMESPACE="high-side"
@@ -35,6 +38,7 @@ metadata:
     app: ${TARGET_POD}
 spec:
   restartPolicy: Never
+  automountServiceAccountToken: false
   securityContext:
     runAsNonRoot: true
     runAsUser: 65534
@@ -76,6 +80,7 @@ metadata:
   namespace: ${NAMESPACE}
 spec:
   restartPolicy: Never
+  automountServiceAccountToken: false
   securityContext:
     runAsNonRoot: true
     runAsUser: 65534
@@ -102,6 +107,9 @@ EOF
 kubectl wait --for=condition=Ready pod/"$TARGET_POD" -n "$NAMESPACE" --timeout=60s >/dev/null
 kubectl wait --for=condition=Ready pod/"$PROBE_POD" -n "$NAMESPACE" --timeout=60s >/dev/null
 
+# Pre-flight exec sanity check so broken kubectl exec / missing binaries cannot produce false-positive PASS
+kubectl exec -n "$NAMESPACE" "$PROBE_POD" -- sh -c 'command -v nc >/dev/null && command -v wget >/dev/null'
+
 echo "=== [3/4] Negative Egress Tests (MUST FAIL) ==="
 FAILURES=0
 
@@ -121,6 +129,14 @@ check_blocked "Direct external IP TCP 80 (8.8.8.8)" nc -z -w 3 8.8.8.8 80
 check_blocked "External HTTPS fetch (https://pypi.org)" wget -T 3 -qO- https://pypi.org
 check_blocked "External HTTP fetch (http://example.com)" wget -T 3 -qO- http://example.com
 
+if kubectl get svc -n low-side gitea >/dev/null 2>&1; then
+  check_blocked "Cross-enclave egress to low-side Gitea" nc -z -w 3 gitea.low-side.svc.cluster.local 3000
+fi
+
+if kubectl get svc -n "$NAMESPACE" llm-inference >/dev/null 2>&1; then
+  check_blocked "Unauthorized LLM egress from non-llm-client pod" nc -z -w 3 llm-inference.high-side.svc.cluster.local 11434
+fi
+
 echo "=== [4/4] Positive Intra-Enclave Test (MUST SUCCEED) ==="
 if kubectl exec -n "$NAMESPACE" "$PROBE_POD" -- wget -T 3 -qO- "http://${TARGET_SVC}.${NAMESPACE}.svc.cluster.local:8080" | grep -q "OK"; then
   echo "PASS (Allowed as expected): Intra-namespace high-side service DNS + HTTP succeeded."
@@ -136,4 +152,4 @@ if [ "$FAILURES" -gt 0 ]; then
 fi
 
 echo ""
-echo "✅ AIR-GAP PROOF PASSED: high-side enclave has 0 external egress and working intra-namespace networking."
+echo "✅ AIR-GAP PROOF PASSED: high-side enclave has 0 external/cross-enclave/unauthorized egress and working intra-namespace networking."

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# End-to-End Air-Gapped Agentic Build Triage Proof (Milestone 5)
+# End-to-End Air-Gapped Agentic Build Triage Proof (Milestone 5 / Hardened M6)
 # Runs an ephemeral Kyverno-compliant pod inside `high-side` labeled
 # `airgap-build-factory.io/llm-client: "true"` to prove:
 #   1. Zero external internet egress (https://pypi.org MUST fail)
 #   2. Internal GPU Ollama endpoint (llm-inference:11434) IS reachable
 #   3. All 3 injected failure modes produce accurate offline RCA comments in < 30s
+#      using the real local Ollama model (enforced by default via REQUIRE_LLM=1)
 set -euo pipefail
 
 NAMESPACE="high-side"
@@ -12,6 +13,7 @@ POD_NAME="triage-agent-proof-$(date +%s)"
 CM_NAME="triage-agent-src"
 IMAGE="${HIGH_SIDE_PYTHON_IMAGE:-python:3.12-slim}"
 OLLAMA_MODEL="${OLLAMA_MODEL:-llama3.1:8b}"
+REQUIRE_LLM="${REQUIRE_LLM:-1}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 cleanup() {
@@ -61,11 +63,13 @@ spec:
           value: "http://llm-inference.high-side.svc.cluster.local:11434"
         - name: OLLAMA_MODEL
           value: "${OLLAMA_MODEL}"
+        - name: REQUIRE_LLM
+          value: "${REQUIRE_LLM}"
       command:
         - python3
         - -c
         - |
-          import os, sys, urllib.request
+          import json, os, sys, urllib.request
 
           # 1. Confirm external WAN egress is STILL blocked
           try:
@@ -76,12 +80,35 @@ spec:
                   raise
               print("PASS [air-gap]: External egress blocked from triage-agent pod.")
 
-          # 2. Confirm internal Ollama endpoint is reachable
+          # 2. Confirm internal Ollama endpoint is reachable & warm up model into GPU VRAM
           ollama_url = os.environ["OLLAMA_URL"]
           model = os.environ["OLLAMA_MODEL"]
+          require_llm = os.environ.get("REQUIRE_LLM", "1") == "1"
           with urllib.request.urlopen(f"{ollama_url}/api/tags", timeout=5) as resp:
               assert resp.status == 200
           print(f"PASS [internal-llm]: {ollama_url} reachable (HTTP 200).")
+
+          warmup_body = json.dumps({
+              "model": model,
+              "prompt": "Reply with JSON {\"ok\":true}",
+              "format": "json",
+              "stream": False,
+              "options": {"num_predict": 12},
+          }).encode("utf-8")
+          warmup_req = urllib.request.Request(
+              f"{ollama_url}/api/generate",
+              data=warmup_body,
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(warmup_req, timeout=60) as resp:
+                  assert resp.status == 200
+              print(f"OK [warmup]: Local model {model} warm in inference node.")
+          except Exception as exc:
+              if require_llm:
+                  raise RuntimeError(f"Ollama warmup failed for {model}: {exc}") from exc
+              print(f"WARN [warmup]: Ollama warmup skipped ({exc}); REQUIRE_LLM=0.")
 
           # 3. Run all 3 injected failure modes against local GPU Ollama
           sys.path.insert(0, "/workspace")
@@ -111,6 +138,10 @@ spec:
               assert rep.category == expected, f"Expected {expected}, got {rep.category}"
               assert rep.latency_ms < 30000, f"Exceeded 30s SLO: {rep.latency_ms}ms"
               assert f"@{event.author}" in rep.markdown_comment
+              if require_llm:
+                  assert rep.inference_backend.startswith("ollama:"), (
+                      f"REQUIRE_LLM=1 but got fallback backend={rep.inference_backend}"
+                  )
               print(f"PASS [triage:{expected}]: backend={rep.inference_backend} latency={rep.latency_ms}ms owner=@{rep.owner}")
       resources:
         requests:
@@ -147,10 +178,10 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 
-kubectl logs -n "$NAMESPACE" "$POD_NAME"
+kubectl logs -n "$NAMESPACE" "$POD_NAME" 2>&1 || kubectl describe pod -n "$NAMESPACE" "$POD_NAME" | tail -n 30
 PHASE="$(kubectl get pod -n "$NAMESPACE" "$POD_NAME" -o jsonpath='{.status.phase}')"
 if [[ "$PHASE" != "Succeeded" ]]; then
-  echo "❌ Air-gapped triage-agent proof failed (phase=${PHASE})."
+  echo "❌ Air-gapped triage-agent proof failed (phase=${PHASE})." >&2
   exit 1
 fi
 

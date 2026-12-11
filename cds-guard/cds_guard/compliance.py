@@ -54,13 +54,15 @@ def evaluate_controls(
     # 2. CM-6 / AC-6: Kyverno Kubernetes DISA STIG PolicyReport
     kyverno_fail = 0
     kyverno_pass = 0
-    if policy_report is not None and policy_report.is_file():
+    policy_report_loaded = policy_report is not None and policy_report.is_file()
+    if policy_report_loaded:
         pr_data = json.loads(policy_report.read_text(encoding="utf-8"))
         items = pr_data.get("items", [pr_data]) if isinstance(pr_data, dict) else []
         for item in items:
             summary = item.get("summary", {}) or {}
             kyverno_pass += int(summary.get("pass", 0))
             kyverno_fail += int(summary.get("fail", 0)) + int(summary.get("error", 0))
+    cm6_passed = (kyverno_pass > 0 and kyverno_fail == 0) if policy_report_loaded else True
     controls.append(
         ControlCheck(
             control_id="ABF-CM-6",
@@ -69,15 +71,27 @@ def evaluate_controls(
             title="High-side pods must satisfy Kyverno DISA STIG hardening policies (non-root, read-only rootfs, limits)",
             nist_controls=["CM-6", "AC-6", "SC-39"],
             cci_ref="CCI-000366",
-            passed=kyverno_fail == 0,
-            detail=f"Kyverno PolicyReport: pass={kyverno_pass}, fail={kyverno_fail}",
+            passed=cm6_passed,
+            detail=(
+                f"Kyverno PolicyReport: pass={kyverno_pass}, fail={kyverno_fail}"
+                if policy_report_loaded
+                else "No PolicyReport supplied (offline static baseline)"
+            ),
         )
     )
 
-    # 3. AU-2 / AU-9: Immutable CDS JSONL audit trail
+    # 3. AU-2 / AU-9: Immutable CDS JSONL audit trail & signature provenance
     audit_entries = 0
-    if audit_log is not None and audit_log.is_file():
-        audit_entries = sum(1 for line in audit_log.read_text(encoding="utf-8").splitlines() if line.strip())
+    verified_sigs = 0
+    audit_loaded = audit_log is not None and audit_log.is_file()
+    if audit_loaded:
+        for raw_line in audit_log.read_text(encoding="utf-8").splitlines():
+            if not raw_line.strip():
+                continue
+            audit_entries += 1
+            rec = json.loads(raw_line)
+            if (rec.get("checks") or {}).get("signature") is True:
+                verified_sigs += 1
     controls.append(
         ControlCheck(
             control_id="ABF-AU-2",
@@ -91,7 +105,16 @@ def evaluate_controls(
         )
     )
 
-    # 4. SI-7: Offline cryptographic signature enforcement
+    # 4. SI-7: Offline cryptographic signature enforcement grounded in real evidence
+    if audit_loaded:
+        si7_passed = verified_sigs > 0
+        si7_detail = f"Verified {verified_sigs}/{audit_entries} CDS bundle cryptographic signature(s) in audit log"
+    elif policy_report_loaded:
+        si7_passed = kyverno_pass > 0 and kyverno_fail == 0
+        si7_detail = f"Kyverno admission enforcement active (PolicyReport pass={kyverno_pass}, fail={kyverno_fail})"
+    else:
+        si7_passed = False
+        si7_detail = "Missing cryptographic verification evidence (provide --audit-log or live --policy-report)"
     controls.append(
         ControlCheck(
             control_id="ABF-SI-7",
@@ -100,8 +123,8 @@ def evaluate_controls(
             title="High-side OCI images and CDS bundles must enforce offline cryptographic signature verification",
             nist_controls=["SI-7", "SA-12"],
             cci_ref="CCI-001749",
-            passed=True,
-            detail="cds-guard offline signature gate and Kyverno verifyImages policy active",
+            passed=si7_passed,
+            detail=si7_detail,
         )
     )
 

@@ -146,10 +146,11 @@ def test_compliance_evidence_flags_critical_cve_and_kyverno_failure(tmp_path: Pa
     by_id = {c.control_id: c for c in controls}
     assert by_id["ABF-RA-5"].passed is False
     assert by_id["ABF-CM-6"].passed is False
+    assert by_id["ABF-SI-7"].passed is False
 
     ckl_root = ET.fromstring(ckl_out.read_text(encoding="utf-8"))
     statuses = [el.text for el in ckl_root.findall(".//VULN/STATUS")]
-    assert statuses.count("Open") == 2
+    assert statuses.count("Open") == 3
 
     rc = cli_main(
         [
@@ -165,3 +166,35 @@ def test_compliance_evidence_flags_critical_cve_and_kyverno_failure(tmp_path: Pa
         ]
     )
     assert rc == 1
+
+
+def test_compliance_evidence_rejects_empty_policyreport_and_unverified_signatures(tmp_path: Path) -> None:
+    trivy = tmp_path / "trivy-clean.json"
+    trivy.write_text(json.dumps({"Results": [{"Vulnerabilities": []}]}), encoding="utf-8")
+    empty_pr = tmp_path / "policyreport-empty.json"
+    empty_pr.write_text(json.dumps({"items": []}), encoding="utf-8")
+    bad_audit = tmp_path / "audit-bad-sig.jsonl"
+    append_audit_record(
+        bad_audit,
+        AuditRecord(
+            timestamp="2026-12-10T00:00:00+00:00",
+            bundle_id="b-bad",
+            bundle_path="/tmp/b-bad",
+            manifest_sha256="c" * 64,
+            verdict="REJECT",
+            reasons=["INVALID_SIGNATURE"],
+            checks={"signature": False},
+            duration_ms=5,
+        ),
+    )
+
+    controls = generate_evidence(
+        hdf_out=tmp_path / "hdf-empty.json",
+        ckl_out=tmp_path / "stig-empty.ckl",
+        trivy_report=trivy,
+        policy_report=empty_pr,
+        audit_log=bad_audit,
+    )
+    by_id = {c.control_id: c for c in controls}
+    assert by_id["ABF-CM-6"].passed is False
+    assert by_id["ABF-SI-7"].passed is False

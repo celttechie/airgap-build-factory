@@ -45,7 +45,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install yamllint
-        run: pip install --quiet yamllint
+        run: pip install --quiet yamllint==1.35.1
 
       - name: Lint YAML manifests
         run: |
@@ -77,21 +77,26 @@ jobs:
           severity: HIGH,CRITICAL
           exit-code: "1"
 
-  python-checks:
-    name: Python Lint & Unit Tests
+  python-and-e2e-checks:
+    name: Python, C++ & Offline CDS E2E
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Run ruff & pytest if Python code exists
-        run: |
-          if [ -z "$(find . -maxdepth 4 -name '*.py' -not -path './.git/*')" ]; then
-            echo "No Python source files yet — skipping ruff and pytest."
-            exit 0
-          fi
-          pip install --quiet ruff pytest
-          ruff check .
-          if [ -n "$(find . -maxdepth 4 -name 'test_*.py' -not -path './.git/*')" ]; then
-            PYTHONPATH=cds-guard:workloads/autonomy-nav/python:triage-agent pytest -q
-          fi
+      - name: Install pinned Python lint/test tools
+        run: pip install --quiet ruff==0.9.6 pytest==8.3.4
+
+      - name: Run ruff lint
+        run: ruff check .
+
+      - name: Run C++17 & Python unit/security tests
+        run: make test-m2
+
+      - name: Run end-to-end CDS bundle sign, verify & tamper-reject proof
+        run: ./scripts/verify-cds-gate.sh
+
+      - name: Run cold vs. warm offline build benchmark (SLO >= 50%)
+        run: ./scripts/benchmark-high-side-build.sh
