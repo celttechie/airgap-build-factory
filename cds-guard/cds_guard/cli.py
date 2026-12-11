@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+from .compliance import generate_evidence
+from .metrics import render_prometheus_metrics, serve_metrics
 from .validator import verify_bundle
 
 
@@ -35,6 +37,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional maximum allowed HIGH CVEs (CRITICAL is always 0).",
     )
     v.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output.")
+
+    m = sub.add_parser("metrics", help="Export or serve Prometheus metrics from the CDS audit log.")
+    m.add_argument("--audit-log", type=Path, required=True, help="Path to JSONL audit log.")
+    m.add_argument("--output", type=Path, default=None, help="Write .prom textfile instead of stdout.")
+    m.add_argument("--cold-build-ms", type=float, default=None, help="Optional measured cold build ms.")
+    m.add_argument("--warm-build-ms", type=float, default=None, help="Optional measured warm build ms.")
+    m.add_argument("--cache-hit-ratio", type=float, default=None, help="Optional cache hit ratio (0.0-1.0).")
+    m.add_argument("--serve", action="store_true", help="Serve /metrics over HTTP.")
+    m.add_argument("--host", default="127.0.0.1", help="HTTP listen host (default: 127.0.0.1).")
+    m.add_argument("--port", type=int, default=9108, help="HTTP listen port (default: 9108).")
+
+    e = sub.add_parser("evidence", help="Generate MITRE SAF HDF JSON and DISA STIG .ckl checklist.")
+    e.add_argument("--trivy-report", type=Path, default=None, help="Path to Trivy JSON report.")
+    e.add_argument("--policy-report", type=Path, default=None, help="Path to Kyverno PolicyReport JSON.")
+    e.add_argument("--audit-log", type=Path, default=None, help="Path to cds-guard JSONL audit log.")
+    e.add_argument("--hdf-out", type=Path, required=True, help="Output path for MITRE SAF HDF JSON.")
+    e.add_argument("--ckl-out", type=Path, required=True, help="Output path for DISA STIG .ckl XML.")
     return parser
 
 
@@ -74,6 +93,36 @@ def main(argv: list[str] | None = None) -> int:
             if res.promoted_to:
                 print(f"  -> promoted to: {res.promoted_to}")
         return 0 if res.passed else 1
+    if args.command == "metrics":
+        if args.serve:
+            serve_metrics(args.audit_log, host=args.host, port=args.port)
+            return 0
+        payload = render_prometheus_metrics(
+            args.audit_log,
+            cold_build_ms=args.cold_build_ms,
+            warm_build_ms=args.warm_build_ms,
+            cache_hit_ratio=args.cache_hit_ratio,
+        )
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(payload, encoding="utf-8")
+        else:
+            print(payload, end="")
+        return 0
+    if args.command == "evidence":
+        controls = generate_evidence(
+            hdf_out=args.hdf_out,
+            ckl_out=args.ckl_out,
+            trivy_report=args.trivy_report,
+            policy_report=args.policy_report,
+            audit_log=args.audit_log,
+        )
+        failed = [c for c in controls if not c.passed]
+        print(
+            f"[cds-guard] evidence generated: passed={len(controls) - len(failed)} "
+            f"failed={len(failed)} hdf={args.hdf_out} ckl={args.ckl_out}"
+        )
+        return 0 if not failed else 1
     return 2
 
 

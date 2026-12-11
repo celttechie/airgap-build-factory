@@ -1,0 +1,78 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-build-factory
+  namespace: high-side
+  labels:
+    grafana_dashboard: "1"
+    app.kubernetes.io/part-of: airgap-build-factory
+data:
+  build-factory-health.json: |
+    {
+      "uid": "airgap-build-factory-health",
+      "title": "Build Factory Health & DevEx (Two-Enclave Air-Gap)",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "30s",
+      "tags": ["airgap", "ci-cd", "cds-guard", "kyverno", "devex"],
+      "panels": [
+        {
+          "id": 1,
+          "title": "CDS Transfer Gate Verdicts (PASS vs REJECT)",
+          "type": "stat",
+          "gridPos": {"x": 0, "y": 0, "w": 8, "h": 6},
+          "targets": [
+            {"expr": "cds_guard_transfers_total", "legendFormat": "{{verdict}}"}
+          ]
+        },
+        {
+          "id": 2,
+          "title": "CDS Rejections by Policy Reason",
+          "type": "bargauge",
+          "gridPos": {"x": 8, "y": 0, "w": 8, "h": 6},
+          "targets": [
+            {"expr": "cds_guard_rejections_by_reason_total", "legendFormat": "{{reason}}"}
+          ]
+        },
+        {
+          "id": 3,
+          "title": "Avg CDS Verification Latency (SLO < 15000ms)",
+          "type": "gauge",
+          "gridPos": {"x": 16, "y": 0, "w": 8, "h": 6},
+          "targets": [
+            {
+              "expr": "cds_guard_verification_duration_ms_sum / clamp_min(cds_guard_verification_duration_ms_count, 1)",
+              "legendFormat": "avg_ms"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "title": "High-Side Cold vs. Warm Offline Build Duration (ms)",
+          "type": "timeseries",
+          "gridPos": {"x": 0, "y": 6, "w": 12, "h": 8},
+          "targets": [
+            {"expr": "build_factory_duration_ms{enclave=\"high-side\"}", "legendFormat": "{{cache_state}}"}
+          ]
+        },
+        {
+          "id": 5,
+          "title": "High-Side Offline Cache Hit Ratio (SLO >= 85%)",
+          "type": "gauge",
+          "gridPos": {"x": 12, "y": 6, "w": 6, "h": 8},
+          "targets": [
+            {"expr": "build_factory_cache_hit_ratio{enclave=\"high-side\"} * 100", "legendFormat": "hit_%"}
+          ]
+        },
+        {
+          "id": 6,
+          "title": "Kyverno PolicyReport Results (high-side)",
+          "type": "stat",
+          "gridPos": {"x": 18, "y": 6, "w": 6, "h": 8},
+          "targets": [
+            {"expr": "sum by (rule_result) (kyverno_policy_results_total{resource_namespace=\"high-side\"})", "legendFormat": "{{rule_result}}"}
+          ]
+        }
+      ]
+    }
